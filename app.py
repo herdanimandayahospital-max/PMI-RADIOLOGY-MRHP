@@ -16,6 +16,7 @@ import textwrap
 import time
 import urllib.parse
 import urllib.request
+import zlib
 from xml.sax.saxutils import escape
 
 import pandas as pd
@@ -1845,6 +1846,36 @@ button[data-baseweb="tab"]:focus, button[data-baseweb="tab"]:active, button[data
 
 [data-testid="stDataFrame"]{border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--shadow)}
 [data-testid="stAlert"]{border-radius:14px}
+
+/* ---------- CHECKLIST QC: kartu + bar warna + animasi ---------- */
+@keyframes slideIn{from{opacity:0;transform:translateX(-10px)}to{opacity:1;transform:none}}
+@keyframes growBar{from{width:0}}
+@keyframes popCheck{0%{transform:scale(.97)}50%{transform:scale(1.015)}100%{transform:scale(1)}}
+
+.qc-prog{background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin:10px 0 6px;box-shadow:var(--shadow)}
+.qc-prog .row{display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:var(--navy);margin-bottom:6px}
+.qc-prog .trk{height:10px;background:#e6eff9;border-radius:999px;overflow:hidden}
+.qc-prog .bar{height:100%;border-radius:999px;background:linear-gradient(90deg,#073763,#2a6aa5,#2e9e5b);background-size:200% 100%;
+  animation:growBar .8s cubic-bezier(.2,.8,.2,1) both,shimmer 3s linear infinite}
+
+.qc-sec{display:flex;justify-content:space-between;align-items:center;margin:18px 0 6px;padding:9px 16px;border-radius:12px;
+  background:linear-gradient(90deg,#073763,#2a6aa5);color:#fff;font-weight:700;font-size:14px;letter-spacing:.3px;box-shadow:0 4px 12px rgba(7,55,99,.18);animation:slideIn .4s ease both}
+.qc-sec em{font-style:normal;font-size:11px;font-weight:600;background:rgba(255,255,255,.2);padding:2px 10px;border-radius:999px}
+
+[class*="st-key-qci_"]{position:relative;background:#fff;border:1px solid var(--line);border-left:6px solid #bfd2e8;border-radius:14px;
+  padding:10px 14px !important;margin:6px 0;gap:.35rem !important;box-shadow:0 1px 3px rgba(7,55,99,.06);
+  transition:border-color .25s,background .25s,transform .2s,box-shadow .2s;animation:slideIn .4s ease both}
+[class*="st-key-qci_"]:hover{transform:translateX(3px);box-shadow:var(--shadow)}
+[class*="st-key-qci_"]:has(input:checked){border-left-color:#2e9e5b;background:linear-gradient(90deg,#eaf7f0,#fff 75%);animation:popCheck .35s ease}
+[class*="st-key-qci_"] [data-testid="stCheckbox"] label p{font-weight:700;color:var(--navy)}
+[class*="st-key-qci_"]:has(input:checked) [data-testid="stCheckbox"] label p{color:#1f7a45}
+
+.qc-par{display:flex;align-items:flex-start;gap:8px;margin-left:30px;font-size:12.5px;color:#3b5d80;line-height:1.5}
+.qc-par .tag{flex:none;font-size:9.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#fff;background:#2a6aa5;padding:2px 8px;border-radius:6px;margin-top:2px;transition:background .25s}
+.qc-par .val{background:#e6eff9;border-left:3px solid #2a6aa5;padding:3px 10px;border-radius:0 8px 8px 0;transition:background .25s,border-color .25s}
+[class*="st-key-qci_"]:has(input:checked) .qc-par .tag{background:#2e9e5b}
+[class*="st-key-qci_"]:has(input:checked) .qc-par .val{background:#dff3e8;border-left-color:#2e9e5b}
+
 /* ---------- HP / layar sempit ---------- */
 @media (max-width: 768px){
   .block-container{padding:.9rem .8rem 3.5rem !important}
@@ -1873,6 +1904,8 @@ button[data-baseweb="tab"]:focus, button[data-baseweb="tab"]:active, button[data
   .trend svg{min-width:600px}
   .box{padding:14px !important}
   h2,h3,h4{font-size:1.1rem !important}
+  .qc-par{margin-left:4px}
+  [class*="st-key-qci_"]:hover{transform:none}
 }
 @media (prefers-reduced-motion: reduce){*{animation:none !important;transition:none !important}}
 </style>
@@ -2307,7 +2340,11 @@ def _save_qc_cb(pk, alat, tgl, petugas, pairs):
 
 
 def qc_checklist_ui(dev, tgl, petugas, p):
-    """Daftar centang QC 1 alat 1 hari (dipakai halaman QR dan halaman manual)."""
+    """Daftar centang QC 1 alat 1 hari (dipakai halaman QR dan halaman manual).
+
+    Tiap butir tampil sebagai kartu: checkbox KEGIATAN + chip PARAMETER, dengan bar warna di kiri
+    yang berubah hijau (beranimasi) saat dicentang. Perlu Streamlit >= 1.39 untuk st.container(key=...).
+    """
     alat = dev["nama"]
     pk = "{}_{}_{}".format(p, alat, tgl.isoformat())
     _show_msg(pk + "_msg")
@@ -2318,18 +2355,33 @@ def qc_checklist_ui(dev, tgl, petugas, p):
     kidx = {it: i for i, it in enumerate(dev["items"])}
     pairs = [("{}_i{}".format(pk, i), it) for i, it in enumerate(dev["items"])]
     keys = [k for k, _ in pairs]
+    for k, it in pairs:                      # isi nilai awal SEBELUM widget dibuat (dipakai juga untuk progress bar)
+        if k not in st.session_state:
+            st.session_state[k] = it in preset
+
+    # ---- progress bar keseluruhan ----
+    n_done, n_all = sum(1 for k in keys if st.session_state.get(k)), len(keys)
+    pct = n_done / n_all * 100 if n_all else 0
+    st.markdown("<div class='qc-prog'><div class='row'><span>Progres checklist</span><span>{} / {} kegiatan &middot; {:.0f}%</span></div>"
+                "<div class='trk'><div class='bar' style='width:{:.0f}%'></div></div></div>".format(n_done, n_all, pct, pct), unsafe_allow_html=True)
+
     b1, b2, _sp = st.columns([1, 1, 2])
     b1.button("Centang semua", on_click=_set_all, args=(keys, True), key=pk + "_all")
     b2.button("Kosongkan", on_click=_set_all, args=(keys, False), key=pk + "_none")
+
     for sec in dev_sections(dev):          # tampil per seksi, sama seperti urutan di form
+        sec_keys = ["{}_i{}".format(pk, kidx[it["key"]]) for it in sec["items"]]
         if sec["title"]:
-            st.markdown("**{}**".format(escape(sec["title"].strip())))
+            sd = sum(1 for k in sec_keys if st.session_state.get(k))
+            st.markdown("<div class='qc-sec'><span>{}</span><em>{}/{}</em></div>".format(
+                escape(sec["title"].strip()), sd, len(sec_keys)), unsafe_allow_html=True)
         for it in sec["items"]:
             k = "{}_i{}".format(pk, kidx[it["key"]])
-            if k not in st.session_state:
-                st.session_state[k] = it["key"] in preset
-            label = "**{}**".format(it["kegiatan"]) + (" — {}".format(it["param"]) if it["param"] else "")
-            st.checkbox(label, key=k)
+            with st.container(key="qci_{:x}".format(zlib.crc32(k.encode("utf-8")))):
+                st.checkbox(it["kegiatan"], key=k)
+                if it["param"]:
+                    st.markdown("<div class='qc-par'><span class='tag'>Parameter</span><span class='val'>{}</span></div>".format(
+                        escape(it["param"])), unsafe_allow_html=True)
     for ln in dev.get("ket") or []:
         st.caption(ln)
     st.text_area("Catatan / temuan (opsional)", value=existing["catatan"] if existing else "", key=pk + "_cat")
