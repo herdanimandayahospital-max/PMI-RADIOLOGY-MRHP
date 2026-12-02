@@ -785,6 +785,9 @@ def save_entry(**kw):
         row = {c: str(kw.get(c, "")) for c in ECOLS if c != "id"}
         _sb("POST", "entries", {"on_conflict": "ruang,tanggal,shift"}, [row], "resolution=merge-duplicates,return=minimal")
         _sb_fetch.clear()
+        _ym = _ym_of(str(kw.get("tanggal", "")))
+        if _ym:
+            schedule_share_refresh("th", [_ym])
         return
     df = _read(ENTRY_FILE, ECOLS)
     if len(df):
@@ -817,6 +820,9 @@ def save_qc(alat, tanggal, petugas, hasil, catatan):
             [dict(dibuat=dibuat, alat=alat, tanggal=tanggal, petugas=petugas, hasil=hasil_txt, catatan=catatan)],
             "resolution=merge-duplicates,return=minimal")
         _sb_fetch.clear()
+        _ym = _ym_of(str(tanggal))
+        if _ym:
+            schedule_share_refresh("qc", [_ym])
         return
     df = _read(QC_FILE, QCOLS)
     if len(df):
@@ -846,6 +852,7 @@ def save_entries_bulk(rows):
         for i in range(0, len(body), 200):
             _sb("POST", "entries", {"on_conflict": "ruang,tanggal,shift"}, body[i:i + 200], "resolution=merge-duplicates,return=minimal")
         _sb_fetch.clear()
+        schedule_share_refresh("th", {_ym_of(str(r.get("tanggal", ""))) for r in rows} - {None})
         return len(rows)
     for r in rows:
         save_entry(**r)
@@ -863,6 +870,7 @@ def save_qc_bulk(rows):
         for i in range(0, len(body), 200):
             _sb("POST", "qc_entries", {"on_conflict": "alat,tanggal"}, body[i:i + 200], "resolution=merge-duplicates,return=minimal")
         _sb_fetch.clear()
+        schedule_share_refresh("qc", {_ym_of(str(r.get("tanggal", ""))) for r in rows} - {None})
         return len(rows)
     for r in rows:
         save_qc(r["alat"], r["tanggal"], r["petugas"], r["hasil"], r.get("catatan", ""))
@@ -914,29 +922,85 @@ def copy_button(url, label="📋 Salin link download"):
         height=48)
 
 
-def share_link_button(col, label, key, name, make_pdf):
-    """Khusus author: [Perbarui PDF] mengunggah PDF terbaru; [Salin link download] menyalin link tetap (tidak berubah)."""
-    latest = name.split("_SEMUA_")[0] + "_SEMUA_TERBARU"
+_SHARE_BASE = {"th": "Form_Suhu_SEMUA", "qc": "Daily_QC_SEMUA"}
+
+
+def _build_share_pdf(kind, y, m):
+    if kind == "th":
+        return sheets_to_pdf([build_th_form(rn, y, m, month_data(rn, y, m)) for rn in room_names()], "Pemeriksaan Suhu & Kelembapan - Semua Ruangan")
+    return sheets_to_pdf([build_qc_form(d, y, m, qc_month(d, y, m)) for d in devices()], "Form Daily QC - Semua Peralatan")
+
+
+def refresh_share_pdfs(kind, y, m):
+    """Buat ulang PDF bulan (y, m) dan unggah: arsip bulan itu + link TETAP '..._TERBARU' bila bulan tsb = bulan berjalan."""
+    base = _SHARE_BASE[kind]
+    data = _build_share_pdf(kind, y, m)
+    upload_share_pdf("{}_{}_{:02d}".format(base, y, m), data)
+    t = TODAY()
+    if (y, m) == (t.year, t.month):
+        upload_share_pdf(base + "_TERBARU", data)
+    elif True:   # link tetap selalu berisi bulan berjalan
+        upload_share_pdf(base + "_TERBARU", _build_share_pdf(kind, t.year, t.month))
+
+
+_SHARE_STATE = {"lock": __import__("threading").Lock(), "running": False, "pending": set()}
+
+
+def schedule_share_refresh(kind, ym_list):
+    """Dipanggil setelah data disimpan: PDF dibuat ulang di latar belakang (tidak memperlambat penyimpanan). Beberapa simpanan beruntun digabung."""
+    if not db_on():
+        return
+    import threading
+    with _SHARE_STATE["lock"]:
+        for ym in ym_list:
+            _SHARE_STATE["pending"].add((kind, int(ym[0]), int(ym[1])))
+        if _SHARE_STATE["running"]:
+            return
+        _SHARE_STATE["running"] = True
+
+    def worker():
+        while True:
+            with _SHARE_STATE["lock"]:
+                if not _SHARE_STATE["pending"]:
+                    _SHARE_STATE["running"] = False
+                    return
+                item = _SHARE_STATE["pending"].pop()
+            try:
+                time.sleep(2)   # beri waktu cache data diperbarui
+                refresh_share_pdfs(*item)
+            except Exception:
+                pass
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def _ym_of(iso):
+    try:
+        return (int(iso[:4]), int(iso[5:7]))
+    except Exception:
+        return None
+
+
+def share_link_button(col, key, kind, y, m):
+    """Link tetap berisi PDF bulan berjalan; diperbarui OTOMATIS tiap data disimpan. Tombol salin untuk siapa saja."""
+    latest = _SHARE_BASE[kind] + "_TERBARU"
     if not db_on():
         col.caption("Link download butuh Supabase terhubung.")
         return
     with col:
         b1, b2 = st.columns(2)
-        if True:   # tombol perbarui & salin link tersedia untuk siapa saja (tanpa mode author)
-            if b1.button("🔄 Perbarui file link", key=key + "_btn", help="Membuat PDF dengan data terbaru dan menaruhnya di link tetap."):
-                try:
-                    data = make_pdf()
-                    upload_share_pdf(latest, data)
-                    upload_share_pdf(name, data)
-                    st.session_state[key] = ("ok", "File link diperbarui dengan data terbaru.")
-                except (StorageError, ImportError) as e:
-                    st.session_state[key] = ("error", "Gagal memperbarui: {}".format(e))
+        if b1.button("🔄 Perbarui sekarang", key=key + "_btn", help="Biasanya tidak perlu: PDF diperbarui otomatis setiap ada data disimpan. Tekan bila ingin memaksa / pertama kali."):
+            try:
+                refresh_share_pdfs(kind, y, m)
+                st.session_state[key] = ("ok", "File link diperbarui dengan data terbaru.")
+            except (StorageError, ImportError) as e:
+                st.session_state[key] = ("error", "Gagal memperbarui: {}".format(e))
         with b2:
             copy_button(share_url(latest)[0])
         v = st.session_state.get(key)
         if v:
             (st.success if v[0] == "ok" else st.error)(v[1])
-        st.caption("Link yang disalin selalu sama dan langsung mengunduh PDF." + " Tekan 'Perbarui file link' dulu agar file berisi data terbaru, lalu salin link-nya.")
+        st.caption("Link yang disalin selalu sama dan langsung mengunduh PDF bulan berjalan. Isinya diperbarui otomatis setiap ada data disimpan (jeda beberapa detik). "
+                   "Tekan 'Perbarui sekarang' sekali di awal agar file pertama tersedia.")
 
 
 def replace_table(table, path, df, cols, keys):
@@ -2965,10 +3029,7 @@ def page_download():
                                "Form_Suhu_Kelembapan_SEMUA_{}_{:02d}.pdf".format(y, m), "application/pdf", key="dl_pdf_all")
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
-        if True:
-            share_link_button(st.container(), "🔗 Buat link PDF (semua ruangan)", "sl_th_{}_{}".format(y, m),
-                              "Form_Suhu_SEMUA_{}_{:02d}".format(y, m),
-                              lambda: sheets_to_pdf([build_th_form(rn, y, m, month_data(rn, y, m)) for rn in room_names()], "Pemeriksaan Suhu & Kelembapan - Semua Ruangan"))
+        share_link_button(st.container(), "sl_th_{}_{}".format(y, m), "th", y, m)
         rows = [{"Ruang": ruang, "Tanggal": dt.date(y, m, d).isoformat(), "Jam": "{:02d}.00".format(SHIFT_HOUR[s]), "Shift": SHIFT_NAME[s],
                  "Suhu (°C)": e["suhu"], "Kelembapan (%)": e["hum"], "Staff": e["petugas"], "Temuan": e["ket"]}
                 for (d, s), e in sorted(month_data(ruang, y, m).items())]
@@ -2987,10 +3048,7 @@ def page_download():
                                "Daily_QC_SEMUA_{}_{:02d}.pdf".format(y2, m2), "application/pdf", key="dq_pdf_all")
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
-        if True:
-            share_link_button(st.container(), "🔗 Buat link PDF (semua peralatan)", "sl_qc_{}_{}".format(y2, m2),
-                              "Daily_QC_SEMUA_{}_{:02d}".format(y2, m2),
-                              lambda: sheets_to_pdf([build_qc_form(d, y2, m2, qc_month(d, y2, m2)) for d in devices()], "Form Daily QC - Semua Peralatan"))
+        share_link_button(st.container(), "sl_qc_{}_{}".format(y2, m2), "qc", y2, m2)
         qd = qc_month(dev, y2, m2)
         rows2 = []
         for d in sorted(qd):
