@@ -2658,52 +2658,173 @@ def bulk_th():
         st.rerun()
 
 
-def bulk_qc():
-    st.caption("Isi massal checklist QC peralatan untuk banyak tanggal sekaligus (manual, khusus author). Pilih tanggal, pilih kegiatan yang dikerjakan, lalu simpan.")
+def _all_staff():
+    out = []
+    for r in rooms():
+        for x in staff_for(r["nama"]):
+            if x not in out:
+                out.append(x)
+    return out or load_cfg()["staff"]
+
+
+def _existing_th(dates):
+    """{(ruang, tanggal, shift)} yang sudah ada di database untuk rentang tanggal."""
+    have = set()
+    for ym in sorted({(d.year, d.month) for d in dates}):
+        df = load_entries(ym=ym)
+        have |= set(zip(df["ruang"], df["tanggal"], df["shift"].str[:1]))
+    return have
+
+
+def mc_plan_th(table, dates, shifts, have, timpa):
+    """table: 1 baris per ruangan. Hasil: (rows, errs, abn, n_skip)."""
+    rows, errs, abn, n_skip = [], [], [], 0
+    for _i, r in table.iterrows():
+        ruang, std = r["Ruangan"], room_std(r["Ruangan"])
+        for k, nm in BULK_SH:
+            if k not in shifts:
+                continue
+            sn, hn = r[nm + " °C"], r[nm + " %"]
+            if pd.isna(sn) and pd.isna(hn):
+                continue
+            if pd.isna(sn) or pd.isna(hn):
+                errs.append("{} {}: suhu dan kelembapan harus diisi keduanya.".format(ruang, nm))
+                continue
+            sn, hn = float(sn), float(hn)
+            bad = classify(sn, std["t_lo"], std["t_hi"]) != "ok" or classify(hn, std["h_lo"], std["h_hi"]) != "ok"
+            tm = str(r.get("Temuan") or "").strip()
+            if bad:
+                abn.append("{} {}: {:g} °C / {:g} %".format(ruang, nm, sn, hn))
+            for d in dates:
+                if (ruang, d.isoformat(), k) in have and not timpa:
+                    n_skip += 1
+                    continue
+                rows.append(dict(ruang=ruang, tanggal=d.isoformat(), shift=k, suhu=sn, kelembapan=hn, petugas=r["Staff"],
+                                 status="Abnormal" if bad else "Normal", temuan=(tm or BULK_DEF_TEMUAN) if bad else "",
+                                 tindakan="Lainnya" if bad else ""))
+    return rows, errs, abn, n_skip
+
+
+def _check_grid(label, names, prefix, ncol=3):
+    """Kotak centang banyak item + tombol Centang semua / Kosongkan. Mengembalikan daftar yang dicentang."""
+    keys = {n: "{}_{}".format(prefix, zlib.crc32(n.encode("utf-8"))) for n in names}
+    st.markdown("**{}**".format(label))
+    b1, b2, _sp = st.columns([1, 1, 3])
+    b1.button("Centang semua", key=prefix + "_all", on_click=_set_all, args=(list(keys.values()), True))
+    b2.button("Kosongkan", key=prefix + "_none", on_click=_set_all, args=(list(keys.values()), False))
+    cols = st.columns(ncol)
+    for j, n in enumerate(names):
+        cols[j % ncol].checkbox(n, key=keys[n])
+    return [n for n in names if st.session_state.get(keys[n])]
+
+
+def mass_check():
+    st.caption("Isi massal dengan centang: pilih tanggal (hanya sebelum hari ini), centang ruangan/alat, lalu isi sekaligus untuk semua jam. "
+               "Manual - nilai diketik sendiri oleh author.")
     ss = st.session_state
-    alat = st.selectbox("Peralatan *", [d["nama"] for d in devices()], key="qb_alat")
-    dev = dev_by_name(alat)
-    y, m = _ym_pick("qb")
-    days = _days_upto_yesterday(y, m)
-    if not days:
-        st.info("Bulan ini belum ada tanggal yang bisa diisi (hanya sampai kemarin).")
-        return
-    data = qc_month(dev, y, m)
-    empty = [d for d in days if d.day not in data]
-    ver = ss.get("qb_ver", 0)
-    pk = "{}_{}_{}_{}".format(alat, y, m, ver)
-    st.caption("{} dari {} tanggal belum ada checklist.".format(len(empty), len(days)))
-    sel = st.multiselect("Tanggal yang diisi *", days, default=empty, format_func=lambda d: "{} {}{}".format(d.strftime("%d/%m"), HARI[d.weekday()], "  ✓ sudah ada" if d.day in data else ""), key="qb_days_" + pk)
-    daily = [i for i in dev["items"] if is_daily(i)]
-    weekly = [i for i in dev["items"] if not is_daily(i)]
-    items = st.multiselect("Kegiatan harian yang dicentang *", daily, default=daily, format_func=item_label, key="qb_items_" + pk)
-    wk, wd = [], 0
-    if weekly:
-        w1, w2 = st.columns([2, 1])
-        wk = w1.multiselect("Kegiatan mingguan (opsional)", weekly, default=[], format_func=item_label, key="qb_wk_" + pk)
-        wd = w2.selectbox("Dicentang pada hari", list(range(7)), format_func=lambda i: HARI[i], key="qb_wd_" + pk)
+    mode = st.radio("Jenis data", ["🌡️ Suhu & Kelembapan", "🛠️ QC Peralatan"], horizontal=True, key="mc_mode", label_visibility="collapsed")
+    ye = YESTERDAY()
     c1, c2 = st.columns(2)
-    petugas = c1.selectbox("Nama staff (inisial) *", staff_for(dev.get("ruang") or dev.get("qr_ruang") or ""), key="qb_pt_" + pk)
-    catatan = c2.text_input("Catatan (opsional, sama untuk semua tanggal)", key="qb_cat_" + pk)
-    timpa = st.checkbox("Timpa tanggal yang sudah ada checklist-nya", value=False, key="qb_timpa_" + pk)
-    todo = [d for d in sel if timpa or d.day not in data]
-    skip = len(sel) - len(todo)
-    st.markdown("<div class='box'>Akan disimpan: <b>{}</b> tanggal{} - {} kegiatan harian per tanggal.</div>".format(
-        len(todo), " ({} tanggal sudah ada dilewati)".format(skip) if skip else "", len(items)), unsafe_allow_html=True)
-    if st.button("Simpan semua ({})".format(len(todo)), type="primary", key="qb_save", disabled=not todo or not (items or wk)):
-        rows = []
-        for d in todo:
-            hasil = {i: True for i in items}
-            if d.weekday() == wd:
-                hasil.update({i: True for i in wk})
-            rows.append(dict(alat=alat, tanggal=d.isoformat(), petugas=petugas, hasil=hasil, catatan=catatan.strip()))
+    d1 = c1.date_input("Dari tanggal *", value=min(ye.replace(day=1), ye), max_value=ye, key="mc_d1")
+    d2 = c2.date_input("Sampai tanggal *", value=ye, max_value=ye, key="mc_d2")
+    if d2 < d1:
+        st.error("Tanggal 'Sampai' tidak boleh sebelum 'Dari'.")
+        return
+    dates = [d1 + dt.timedelta(days=i) for i in range((d2 - d1).days + 1)]
+    if len(dates) > 62:
+        st.error("Maksimal 62 hari per sekali simpan. Persempit rentang tanggal.")
+        return
+    st.caption("{} tanggal terpilih ({} s/d {}).".format(len(dates), d1.strftime("%d/%m/%Y"), d2.strftime("%d/%m/%Y")))
+    timpa = st.checkbox("Timpa data yang sudah ada (bila tidak dicentang, tanggal yang sudah terisi dilewati)", key="mc_timpa")
+    ver = ss.get("mc_ver", 0)
+
+    if mode.startswith("🌡️"):
+        sel = _check_grid("Ruangan / modalitas", room_names(), "mc_r")
+        shifts = [k for k, nm in BULK_SH if st.checkbox("Jam " + SHIFT_LABEL[k], value=True, key="mc_sh_" + k)]
+        if not sel or not shifts:
+            st.info("Centang minimal satu ruangan dan satu jam.")
+            return
+        st.markdown("**Nilai awal (disalin ke semua baris di tabel, lalu bisa diubah per ruangan)**")
+        v1, v2 = st.columns(2)
+        ds = v1.number_input("Suhu (°C)", value=None, min_value=0.0, max_value=60.0, step=0.1, format="%.1f", key="mc_ds")
+        dh = v2.number_input("Kelembapan (%)", value=None, min_value=0.0, max_value=100.0, step=1.0, format="%.0f", key="mc_dh")
+        staff_all = _all_staff()
+        rows0 = []
+        for rn in sel:
+            r = {"Ruangan": rn, "Staff": (staff_for(rn) or staff_all)[0]}
+            for k, nm in BULK_SH:
+                r[nm + " °C"] = ds if k in shifts else None
+                r[nm + " %"] = dh if k in shifts else None
+            r["Temuan"] = ""
+            rows0.append(r)
+        tbl0 = pd.DataFrame(rows0, columns=["Ruangan", "Staff"] + BULK_COLS[2:])
+        colcfg = {"Ruangan": st.column_config.TextColumn(disabled=True),
+                  "Staff": st.column_config.SelectboxColumn(options=staff_all, required=True)}
+        for k, nm in BULK_SH:
+            on = k in shifts
+            colcfg[nm + " °C"] = st.column_config.NumberColumn(min_value=0.0, max_value=60.0, step=0.1, format="%.1f", disabled=not on)
+            colcfg[nm + " %"] = st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=1.0, format="%.0f", disabled=not on)
+        ekey = "mc_ed_{}_{}_{}_{}_{}".format(zlib.crc32("|".join(sel).encode("utf-8")), ds, dh, "".join(shifts), ver)
+        tbl = st.data_editor(tbl0, column_config=colcfg, hide_index=True, use_container_width=True, num_rows="fixed", key=ekey)
+        have = _existing_th(dates)
+        rows, errs, abn, n_skip = mc_plan_th(tbl, dates, shifts, have, timpa)
+        if errs:
+            st.error("Perbaiki dulu:\n\n" + "\n".join("- " + e for e in errs[:15]))
+        if abn:
+            st.warning("{} nilai di luar batas standar (akan ditandai Abnormal). Isi kolom Temuan bila perlu:\n\n".format(len(abn)) + "\n".join("- " + a for a in abn[:15]))
+        st.markdown("<div class='box'>Akan disimpan: <b>{}</b> data ({} ruangan x {} tanggal x {} jam){}.</div>".format(
+            len(rows), len(sel), len(dates), len(shifts), "; {} sudah ada dan dilewati".format(n_skip) if n_skip else ""), unsafe_allow_html=True)
+        if st.button("Simpan semua ({})".format(len(rows)), type="primary", key="mc_save_th", disabled=bool(errs) or not rows):
+            try:
+                n = save_entries_bulk(rows)
+            except StorageError as e:
+                st.error("DATA BELUM TERSIMPAN - {}. Coba lagi.".format(e))
+                return
+            ss["mc_ver"] = ver + 1
+            ss["bk_msg"] = "Tersimpan {} data suhu & kelembapan ({} ruangan, {} tanggal).".format(n, len(sel), len(dates))
+            st.rerun()
+        return
+
+    # ---- QC peralatan ----
+    names = [d["nama"] for d in devices()]
+    sel = _check_grid("Peralatan / modalitas", names, "mc_d")
+    if not sel:
+        st.info("Centang minimal satu peralatan.")
+        return
+    staff_all = _all_staff()
+    petugas = st.selectbox("Nama staff (inisial) *", staff_all, key="mc_qpt")
+    catatan = st.text_input("Catatan (opsional, sama untuk semua)", key="mc_qcat")
+    wk_opt = ["Tidak diisi"] + [HARI[i] for i in range(7)]
+    wk = st.selectbox("Kegiatan mingguan dicentang pada hari", wk_opt, key="mc_qwk")
+    wd = None if wk == "Tidak diisi" else HARI.index(wk)
+    st.caption("Semua kegiatan harian pada alat yang dicentang akan ditandai selesai. Kegiatan mingguan hanya pada hari yang dipilih.")
+    have = set()
+    for ym in sorted({(d.year, d.month) for d in dates}):
+        df = load_qc(ym=ym)
+        have |= set(zip(df["alat"], df["tanggal"]))
+    rows, n_skip = [], 0
+    for nm in sel:
+        dev = dev_by_name(nm)
+        daily = [i for i in dev["items"] if is_daily(i)]
+        weekly = [i for i in dev["items"] if not is_daily(i)]
+        for d in dates:
+            if (nm, d.isoformat()) in have and not timpa:
+                n_skip += 1
+                continue
+            hasil = {i: True for i in daily}
+            if wd is not None and d.weekday() == wd:
+                hasil.update({i: True for i in weekly})
+            rows.append(dict(alat=nm, tanggal=d.isoformat(), petugas=petugas, hasil=hasil, catatan=catatan.strip()))
+    st.markdown("<div class='box'>Akan disimpan: <b>{}</b> checklist ({} alat x {} tanggal){}.</div>".format(
+        len(rows), len(sel), len(dates), "; {} sudah ada dan dilewati".format(n_skip) if n_skip else ""), unsafe_allow_html=True)
+    if st.button("Simpan semua ({})".format(len(rows)), type="primary", key="mc_save_qc", disabled=not rows):
         try:
             n = save_qc_bulk(rows)
         except StorageError as e:
             st.error("DATA BELUM TERSIMPAN - {}. Coba lagi.".format(e))
             return
-        ss["qb_ver"] = ver + 1
-        ss["qb_msg"] = "Tersimpan {} checklist QC - {} {} {}.".format(n, alat, BULAN[m - 1], y)
+        ss["mc_ver"] = ver + 1
+        ss["bk_msg"] = "Tersimpan {} checklist QC ({} alat, {} tanggal).".format(n, len(sel), len(dates))
         st.rerun()
 
 
@@ -2712,20 +2833,19 @@ def page_backdate():
     if not is_author():
         st.error("Halaman ini hanya untuk author.")
         return
-    for _k in ("bk_msg", "qb_msg"):
-        _m = st.session_state.pop(_k, None)
-        if _m:
-            st.success(_m)
-            st.toast("Data berhasil disimpan", icon="✅")
-    t1, t2, t3, t4 = st.tabs(["🌡️ Suhu & Kelembapan", "🛠️ QC Peralatan", "📅 Isi Massal Suhu", "📅 Isi Massal QC"])
+    _m = st.session_state.pop("bk_msg", None)
+    if _m:
+        st.success(_m)
+        st.toast("Data berhasil disimpan", icon="✅")
+    t1, t2, t3, t4 = st.tabs(["🌡️ Suhu & Kelembapan", "🛠️ QC Peralatan", "⚡ Isi Masal (Centang)", "📅 Tabel Bulanan"])
     with t1:
         backdate_th()
     with t2:
         backdate_qc()
     with t3:
-        bulk_th()
+        mass_check()
     with t4:
-        bulk_qc()
+        bulk_th()
 
 
 def _preview(sh, base_px=1400, scale=0.85):
