@@ -2596,6 +2596,9 @@ def th_bulk_plan(orig, new, ruang, std, petugas):
             if pd.isna(sn) or pd.isna(hn):
                 errs.append("{} {}: suhu dan kelembapan harus diisi keduanya.".format(tgl, nm))
                 continue
+            if not petugas.get(k):
+                errs.append("{} {}: petugas pengisi belum dipilih.".format(tgl, nm))
+                continue
             existed = not (pd.isna(so) or pd.isna(ho))
             if existed and math.isclose(float(sn), float(so)) and math.isclose(float(hn), float(ho)):
                 continue
@@ -2625,7 +2628,7 @@ def bulk_th():
     with right:
         st.markdown("**Nama staff (inisial) per jam**")
         cp = st.columns(3)
-        petugas = {k: cp[j].selectbox(nm, staff, key="bk_p_" + k) for j, (k, nm) in enumerate(BULK_SH)}
+        petugas = {k: cp[j].selectbox(nm, staff, index=None, placeholder="Pilih petugas", key="bk_p_" + k) for j, (k, nm) in enumerate(BULK_SH)}
     orig = th_bulk_frame(ruang, y, m)
     if orig.empty:
         st.info("Bulan ini belum ada tanggal yang bisa diisi (hanya sampai kemarin).")
@@ -2690,6 +2693,10 @@ def mc_plan_th(table, dates, shifts, have, timpa):
             if pd.isna(sn) or pd.isna(hn):
                 errs.append("{} {}: suhu dan kelembapan harus diisi keduanya.".format(ruang, nm))
                 continue
+            pt = r.get("Staff " + nm)
+            if pt is None or pd.isna(pt) or not str(pt).strip():
+                errs.append("{} {}: petugas pengisi belum dipilih.".format(ruang, nm))
+                continue
             sn, hn = float(sn), float(hn)
             bad = classify(sn, std["t_lo"], std["t_hi"]) != "ok" or classify(hn, std["h_lo"], std["h_hi"]) != "ok"
             tm = str(r.get("Temuan") or "").strip()
@@ -2699,7 +2706,7 @@ def mc_plan_th(table, dates, shifts, have, timpa):
                 if (ruang, d.isoformat(), k) in have and not timpa:
                     n_skip += 1
                     continue
-                rows.append(dict(ruang=ruang, tanggal=d.isoformat(), shift=k, suhu=sn, kelembapan=hn, petugas=r["Staff"],
+                rows.append(dict(ruang=ruang, tanggal=d.isoformat(), shift=k, suhu=sn, kelembapan=hn, petugas=str(pt).strip(),
                                  status="Abnormal" if bad else "Normal", temuan=(tm or BULK_DEF_TEMUAN) if bad else "",
                                  tindakan="Lainnya" if bad else ""))
     return rows, errs, abn, n_skip
@@ -2744,27 +2751,33 @@ def mass_check():
         if not sel or not shifts:
             st.info("Centang minimal satu ruangan dan satu jam.")
             return
+        staff_all = _all_staff()
+        st.markdown("**Petugas yang mengisi** (pilih salah satu per jam; bisa diubah per ruangan di tabel)")
+        sc = st.columns(3)
+        pet = {k: sc[j].selectbox("Petugas " + nm, staff_all, index=None, placeholder="Pilih petugas", key="mc_pt_" + k)
+               for j, (k, nm) in enumerate(BULK_SH) if k in shifts}
         st.markdown("**Nilai awal (disalin ke semua baris di tabel, lalu bisa diubah per ruangan)**")
         v1, v2 = st.columns(2)
         ds = v1.number_input("Suhu (°C)", value=None, min_value=0.0, max_value=60.0, step=0.1, format="%.1f", key="mc_ds")
         dh = v2.number_input("Kelembapan (%)", value=None, min_value=0.0, max_value=100.0, step=1.0, format="%.0f", key="mc_dh")
-        staff_all = _all_staff()
         rows0 = []
         for rn in sel:
-            r = {"Ruangan": rn, "Staff": (staff_for(rn) or staff_all)[0]}
+            r = {"Ruangan": rn}
+            for k, nm in BULK_SH:
+                r["Staff " + nm] = pet.get(k)
             for k, nm in BULK_SH:
                 r[nm + " °C"] = ds if k in shifts else None
                 r[nm + " %"] = dh if k in shifts else None
             r["Temuan"] = ""
             rows0.append(r)
-        tbl0 = pd.DataFrame(rows0, columns=["Ruangan", "Staff"] + BULK_COLS[2:])
-        colcfg = {"Ruangan": st.column_config.TextColumn(disabled=True),
-                  "Staff": st.column_config.SelectboxColumn(options=staff_all, required=True)}
+        tbl0 = pd.DataFrame(rows0, columns=["Ruangan"] + ["Staff " + n for _k, n in BULK_SH] + BULK_COLS[2:])
+        colcfg = {"Ruangan": st.column_config.TextColumn(disabled=True)}
         for k, nm in BULK_SH:
             on = k in shifts
+            colcfg["Staff " + nm] = st.column_config.SelectboxColumn(options=staff_all, disabled=not on)
             colcfg[nm + " °C"] = st.column_config.NumberColumn(min_value=0.0, max_value=60.0, step=0.1, format="%.1f", disabled=not on)
             colcfg[nm + " %"] = st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=1.0, format="%.0f", disabled=not on)
-        ekey = "mc_ed_{}_{}_{}_{}_{}".format(zlib.crc32("|".join(sel).encode("utf-8")), ds, dh, "".join(shifts), ver)
+        ekey = "mc_ed_{}_{}_{}_{}_{}_{}".format(zlib.crc32("|".join(sel).encode("utf-8")), ds, dh, "".join(shifts), "".join(str(pet.get(k)) for k, _n in BULK_SH), ver)
         tbl = st.data_editor(tbl0, column_config=colcfg, hide_index=True, use_container_width=True, num_rows="fixed", key=ekey)
         have = _existing_th(dates)
         rows, errs, abn, n_skip = mc_plan_th(tbl, dates, shifts, have, timpa)
@@ -2792,7 +2805,7 @@ def mass_check():
         st.info("Centang minimal satu peralatan.")
         return
     staff_all = _all_staff()
-    petugas = st.selectbox("Nama staff (inisial) *", staff_all, key="mc_qpt")
+    petugas = st.selectbox("Petugas yang mengisi (inisial) *", staff_all, index=None, placeholder="Pilih petugas", key="mc_qpt")
     catatan = st.text_input("Catatan (opsional, sama untuk semua)", key="mc_qcat")
     wk_opt = ["Tidak diisi"] + [HARI[i] for i in range(7)]
     wk = st.selectbox("Kegiatan mingguan dicentang pada hari", wk_opt, key="mc_qwk")
@@ -2815,9 +2828,11 @@ def mass_check():
             if wd is not None and d.weekday() == wd:
                 hasil.update({i: True for i in weekly})
             rows.append(dict(alat=nm, tanggal=d.isoformat(), petugas=petugas, hasil=hasil, catatan=catatan.strip()))
+    if not petugas:
+        st.warning("Pilih petugas yang mengisi dulu.")
     st.markdown("<div class='box'>Akan disimpan: <b>{}</b> checklist ({} alat x {} tanggal){}.</div>".format(
         len(rows), len(sel), len(dates), "; {} sudah ada dan dilewati".format(n_skip) if n_skip else ""), unsafe_allow_html=True)
-    if st.button("Simpan semua ({})".format(len(rows)), type="primary", key="mc_save_qc", disabled=not rows):
+    if st.button("Simpan semua ({})".format(len(rows)), type="primary", key="mc_save_qc", disabled=not rows or not petugas):
         try:
             n = save_qc_bulk(rows)
         except StorageError as e:
