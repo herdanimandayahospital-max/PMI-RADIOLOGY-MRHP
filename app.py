@@ -878,46 +878,64 @@ def _share_token(name):
     return hashlib.sha1((_secret("AUTHOR_PASSWORD") + "|" + _secret("SUPABASE_URL") + "|" + name).encode("utf-8")).hexdigest()[:12]
 
 
+def share_url(name):
+    """URL publik tetap untuk file `name` (tidak perlu unggah dulu untuk mengetahuinya)."""
+    path = "{}_{}.pdf".format(name, _share_token(name))
+    return "{}/storage/v1/object/public/{}/{}?download={}.pdf".format(_secret("SUPABASE_URL").rstrip("/"), SHARE_BUCKET, path, name), path
+
+
 def upload_share_pdf(name, data):
     """Unggah PDF ke Supabase Storage (bucket publik 'formulir'); mengembalikan URL publik yang bisa dibuka siapa saja."""
     import requests
     key = _secret("SUPABASE_KEY")
-    base = _secret("SUPABASE_URL").rstrip("/")
-    path = "{}_{}.pdf".format(name, _share_token(name))
+    url, path = share_url(name)
     headers = {"apikey": key, "Content-Type": "application/pdf", "x-upsert": "true", "Cache-Control": "max-age=60"}
     if key.startswith("eyJ"):
         headers["Authorization"] = "Bearer " + key
     try:
-        r = requests.post("{}/storage/v1/object/{}/{}".format(base, SHARE_BUCKET, path), data=data, headers=headers, timeout=60)
+        r = requests.post("{}/storage/v1/object/{}/{}".format(_secret("SUPABASE_URL").rstrip("/"), SHARE_BUCKET, path), data=data, headers=headers, timeout=60)
     except Exception as e:
         raise StorageError("Tidak bisa menghubungi Supabase Storage ({})".format(type(e).__name__))
     if r.status_code >= 300:
         raise StorageError("Supabase Storage menolak unggahan ({}): {}. Pastikan SQL storage (bucket 'formulir') sudah dijalankan.".format(r.status_code, r.text[:160]))
-    return "{}/storage/v1/object/public/{}/{}?download={}.pdf".format(base, SHARE_BUCKET, path, name)   # ?download= memaksa browser langsung mengunduh file
+    return url
+
+
+def copy_button(url, label="📋 Salin link download"):
+    """Tombol yang menyalin link ke clipboard (jalan di browser, tanpa server)."""
+    components.html(
+        "<style>body{margin:0;font-family:sans-serif}button{cursor:pointer;padding:9px 18px;border:1px solid #cfd8e3;border-radius:999px;background:#fff;"
+        "font-size:14px;font-weight:600;color:#073763}button:hover{background:#eef4fb}</style>"
+        "<button id='b'>" + escape(label) + "</button><textarea id='t' style='position:fixed;left:-999px'>" + escape(url) + "</textarea>"
+        "<script>var b=document.getElementById('b'),t=document.getElementById('t');b.onclick=function(){var ok=false;"
+        "try{navigator.clipboard.writeText(t.value);ok=true}catch(e){}"
+        "if(!ok){t.select();try{ok=document.execCommand('copy')}catch(e){}}"
+        "b.textContent=ok?'✅ Link tersalin':'Salin manual: tekan Ctrl+C';setTimeout(function(){b.textContent=" + json.dumps(label) + "},2500)};</script>",
+        height=48)
 
 
 def share_link_button(col, label, key, name, make_pdf):
-    """Tombol 'Buat link' (khusus author): bangun PDF, unggah, tampilkan link publik untuk dibagikan."""
-    if col.button(label, key=key + "_btn"):
-        if not db_on():
-            st.session_state[key] = ("error", "Link hanya bisa dibuat bila Supabase terhubung.")
-        else:
+    """Khusus author: [Perbarui PDF] mengunggah PDF terbaru; [Salin link download] menyalin link tetap (tidak berubah)."""
+    latest = name.split("_SEMUA_")[0] + "_SEMUA_TERBARU"
+    if not db_on():
+        col.caption("Link download butuh Supabase terhubung.")
+        return
+    with col:
+        b1, b2 = st.columns(2)
+        if b1.button("🔄 Perbarui file link", key=key + "_btn", help="Membuat PDF dengan data terbaru dan menaruhnya di link tetap."):
             try:
                 data = make_pdf()
-                latest = name.split("_SEMUA_")[0] + "_SEMUA_TERBARU"   # nama tetap tanpa tanggal: link-nya tidak pernah berubah
-                st.session_state[key] = ("ok", upload_share_pdf(latest, data), upload_share_pdf(name, data))
+                upload_share_pdf(latest, data)
+                upload_share_pdf(name, data)
+                st.session_state[key] = ("ok", "File link diperbarui dengan data terbaru.")
             except (StorageError, ImportError) as e:
-                st.session_state[key] = ("error", "Gagal membuat link: {}".format(e))
-    v = st.session_state.get(key)
-    if v:
-        if v[0] == "ok":
-            st.success("Link siap dibagikan (terbuka tanpa Streamlit, langsung mengunduh).")
-            st.markdown("**Link TETAP** - bagikan sekali saja; isinya otomatis berganti ke versi terbaru setiap tombol ini ditekan:")
-            st.code(v[1], language=None)
-            st.markdown("Link arsip bulan ini (tidak berubah lagi):")
-            st.code(v[2], language=None)
-        else:
-            st.error(v[1])
+                st.session_state[key] = ("error", "Gagal memperbarui: {}".format(e))
+        with b2:
+            copy_button(share_url(latest)[0])
+        v = st.session_state.get(key)
+        if v:
+            (st.success if v[0] == "ok" else st.error)(v[1])
+        st.caption("Link yang disalin selalu sama. Tekan 'Perbarui file link' dulu (sekali) agar file tersedia, dan lagi bila ingin data terbaru.")
 
 
 def replace_table(table, path, df, cols, keys):
@@ -2947,7 +2965,7 @@ def page_download():
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
         if is_author():
-            share_link_button(st, "🔗 Buat link PDF (semua ruangan)", "sl_th_{}_{}".format(y, m),
+            share_link_button(st.container(), "🔗 Buat link PDF (semua ruangan)", "sl_th_{}_{}".format(y, m),
                               "Form_Suhu_SEMUA_{}_{:02d}".format(y, m),
                               lambda: sheets_to_pdf([build_th_form(rn, y, m, month_data(rn, y, m)) for rn in room_names()], "Pemeriksaan Suhu & Kelembapan - Semua Ruangan"))
         rows = [{"Ruang": ruang, "Tanggal": dt.date(y, m, d).isoformat(), "Jam": "{:02d}.00".format(SHIFT_HOUR[s]), "Shift": SHIFT_NAME[s],
@@ -2969,7 +2987,7 @@ def page_download():
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
         if is_author():
-            share_link_button(st, "🔗 Buat link PDF (semua peralatan)", "sl_qc_{}_{}".format(y2, m2),
+            share_link_button(st.container(), "🔗 Buat link PDF (semua peralatan)", "sl_qc_{}_{}".format(y2, m2),
                               "Daily_QC_SEMUA_{}_{:02d}".format(y2, m2),
                               lambda: sheets_to_pdf([build_qc_form(d, y2, m2, qc_month(d, y2, m2)) for d in devices()], "Form Daily QC - Semua Peralatan"))
         qd = qc_month(dev, y2, m2)
