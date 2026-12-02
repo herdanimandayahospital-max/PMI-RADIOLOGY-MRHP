@@ -869,6 +869,57 @@ def save_qc_bulk(rows):
     return len(rows)
 
 
+SHARE_BUCKET = "formulir"
+
+
+def _share_token(name):
+    """Token tetap per nama file (turunan AUTHOR_PASSWORD) supaya link stabil tapi tidak bisa ditebak."""
+    import hashlib
+    return hashlib.sha1((_secret("AUTHOR_PASSWORD") + "|" + _secret("SUPABASE_URL") + "|" + name).encode("utf-8")).hexdigest()[:12]
+
+
+def upload_share_pdf(name, data):
+    """Unggah PDF ke Supabase Storage (bucket publik 'formulir'); mengembalikan URL publik yang bisa dibuka siapa saja."""
+    import requests
+    key = _secret("SUPABASE_KEY")
+    base = _secret("SUPABASE_URL").rstrip("/")
+    path = "{}_{}.pdf".format(name, _share_token(name))
+    headers = {"apikey": key, "Content-Type": "application/pdf", "x-upsert": "true", "Cache-Control": "max-age=60"}
+    if key.startswith("eyJ"):
+        headers["Authorization"] = "Bearer " + key
+    try:
+        r = requests.post("{}/storage/v1/object/{}/{}".format(base, SHARE_BUCKET, path), data=data, headers=headers, timeout=60)
+    except Exception as e:
+        raise StorageError("Tidak bisa menghubungi Supabase Storage ({})".format(type(e).__name__))
+    if r.status_code >= 300:
+        raise StorageError("Supabase Storage menolak unggahan ({}): {}. Pastikan SQL storage (bucket 'formulir') sudah dijalankan.".format(r.status_code, r.text[:160]))
+    return "{}/storage/v1/object/public/{}/{}?download={}.pdf".format(base, SHARE_BUCKET, path, name)   # ?download= memaksa browser langsung mengunduh file
+
+
+def share_link_button(col, label, key, name, make_pdf):
+    """Tombol 'Buat link' (khusus author): bangun PDF, unggah, tampilkan link publik untuk dibagikan."""
+    if col.button(label, key=key + "_btn"):
+        if not db_on():
+            st.session_state[key] = ("error", "Link hanya bisa dibuat bila Supabase terhubung.")
+        else:
+            try:
+                data = make_pdf()
+                latest = name.split("_SEMUA_")[0] + "_SEMUA_TERBARU"   # nama tetap tanpa tanggal: link-nya tidak pernah berubah
+                st.session_state[key] = ("ok", upload_share_pdf(latest, data), upload_share_pdf(name, data))
+            except (StorageError, ImportError) as e:
+                st.session_state[key] = ("error", "Gagal membuat link: {}".format(e))
+    v = st.session_state.get(key)
+    if v:
+        if v[0] == "ok":
+            st.success("Link siap dibagikan (terbuka tanpa Streamlit, langsung mengunduh).")
+            st.markdown("**Link TETAP** - bagikan sekali saja; isinya otomatis berganti ke versi terbaru setiap tombol ini ditekan:")
+            st.code(v[1], language=None)
+            st.markdown("Link arsip bulan ini (tidak berubah lagi):")
+            st.code(v[2], language=None)
+        else:
+            st.error(v[1])
+
+
 def replace_table(table, path, df, cols, keys):
     """Restore dari CSV: mengganti SELURUH isi tabel."""
     df = df[cols].drop_duplicates(subset=keys, keep="last")
@@ -2895,6 +2946,10 @@ def page_download():
                                "Form_Suhu_Kelembapan_SEMUA_{}_{:02d}.pdf".format(y, m), "application/pdf", key="dl_pdf_all")
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
+        if is_author():
+            share_link_button(st, "🔗 Buat link PDF (semua ruangan)", "sl_th_{}_{}".format(y, m),
+                              "Form_Suhu_SEMUA_{}_{:02d}".format(y, m),
+                              lambda: sheets_to_pdf([build_th_form(rn, y, m, month_data(rn, y, m)) for rn in room_names()], "Pemeriksaan Suhu & Kelembapan - Semua Ruangan"))
         rows = [{"Ruang": ruang, "Tanggal": dt.date(y, m, d).isoformat(), "Jam": "{:02d}.00".format(SHIFT_HOUR[s]), "Shift": SHIFT_NAME[s],
                  "Suhu (°C)": e["suhu"], "Kelembapan (%)": e["hum"], "Staff": e["petugas"], "Temuan": e["ket"]}
                 for (d, s), e in sorted(month_data(ruang, y, m).items())]
@@ -2913,6 +2968,10 @@ def page_download():
                                "Daily_QC_SEMUA_{}_{:02d}.pdf".format(y2, m2), "application/pdf", key="dq_pdf_all")
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
+        if is_author():
+            share_link_button(st, "🔗 Buat link PDF (semua peralatan)", "sl_qc_{}_{}".format(y2, m2),
+                              "Daily_QC_SEMUA_{}_{:02d}".format(y2, m2),
+                              lambda: sheets_to_pdf([build_qc_form(d, y2, m2, qc_month(d, y2, m2)) for d in devices()], "Form Daily QC - Semua Peralatan"))
         qd = qc_month(dev, y2, m2)
         rows2 = []
         for d in sorted(qd):
