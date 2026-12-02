@@ -922,20 +922,21 @@ def share_link_button(col, label, key, name, make_pdf):
         return
     with col:
         b1, b2 = st.columns(2)
-        if b1.button("🔄 Perbarui file link", key=key + "_btn", help="Membuat PDF dengan data terbaru dan menaruhnya di link tetap."):
-            try:
-                data = make_pdf()
-                upload_share_pdf(latest, data)
-                upload_share_pdf(name, data)
-                st.session_state[key] = ("ok", "File link diperbarui dengan data terbaru.")
-            except (StorageError, ImportError) as e:
-                st.session_state[key] = ("error", "Gagal memperbarui: {}".format(e))
+        if True:   # tombol perbarui & salin link tersedia untuk siapa saja (tanpa mode author)
+            if b1.button("🔄 Perbarui file link", key=key + "_btn", help="Membuat PDF dengan data terbaru dan menaruhnya di link tetap."):
+                try:
+                    data = make_pdf()
+                    upload_share_pdf(latest, data)
+                    upload_share_pdf(name, data)
+                    st.session_state[key] = ("ok", "File link diperbarui dengan data terbaru.")
+                except (StorageError, ImportError) as e:
+                    st.session_state[key] = ("error", "Gagal memperbarui: {}".format(e))
         with b2:
             copy_button(share_url(latest)[0])
         v = st.session_state.get(key)
         if v:
             (st.success if v[0] == "ok" else st.error)(v[1])
-        st.caption("Link yang disalin selalu sama. Tekan 'Perbarui file link' dulu (sekali) agar file tersedia, dan lagi bila ingin data terbaru.")
+        st.caption("Link yang disalin selalu sama dan langsung mengunduh PDF." + " Tekan 'Perbarui file link' dulu agar file berisi data terbaru, lalu salin link-nya.")
 
 
 def replace_table(table, path, df, cols, keys):
@@ -2964,7 +2965,7 @@ def page_download():
                                "Form_Suhu_Kelembapan_SEMUA_{}_{:02d}.pdf".format(y, m), "application/pdf", key="dl_pdf_all")
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
-        if is_author():
+        if True:
             share_link_button(st.container(), "🔗 Buat link PDF (semua ruangan)", "sl_th_{}_{}".format(y, m),
                               "Form_Suhu_SEMUA_{}_{:02d}".format(y, m),
                               lambda: sheets_to_pdf([build_th_form(rn, y, m, month_data(rn, y, m)) for rn in room_names()], "Pemeriksaan Suhu & Kelembapan - Semua Ruangan"))
@@ -2986,7 +2987,7 @@ def page_download():
                                "Daily_QC_SEMUA_{}_{:02d}.pdf".format(y2, m2), "application/pdf", key="dq_pdf_all")
         except ImportError:
             st.error("Library reportlab belum terpasang. Jalankan:  pip install reportlab")
-        if is_author():
+        if True:
             share_link_button(st.container(), "🔗 Buat link PDF (semua peralatan)", "sl_qc_{}_{}".format(y2, m2),
                               "Daily_QC_SEMUA_{}_{:02d}".format(y2, m2),
                               lambda: sheets_to_pdf([build_qc_form(d, y2, m2, qc_month(d, y2, m2)) for d in devices()], "Form Daily QC - Semua Peralatan"))
