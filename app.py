@@ -470,6 +470,11 @@ _DEVICES = [
             ("Suhu ruangan", "18 - 22 C"),
             ("Kelembapan Udara", "40 - 60 %"),
         ]),
+        ("Cek Fungsi Peralatan Tambahan", [
+            ("Cek fungsi IVUS / FFR", "Berfungsi normal tanpa notifikasi error"),
+            ("Cek fungsi mesin ablasi 2D", "Berfungsi normal tanpa notifikasi error"),
+            ("Cek fungsi mesin ablasi 3D", "Berfungsi normal tanpa notifikasi error"),
+        ]),
         ("Mematikan Pesawat", [
             ("Turunkan semua parameter", ""),
             ("Posisikan C-arm stand di posisi parkir", ""),
@@ -482,6 +487,25 @@ _DEVICES = [
 SIGNERS = [("Disiapkan Oleh", "Herdani Rahman, S.Si", "Fisikawan Medis"),
            ("Mengetahui", "Joko Harjanto S.Tr.Rad", "Koordinator Radiologi"),
            ("Mengetahui", "dr Christopher Silman Sp.Rad, Ph.D", "Ho. Dept Radiologi")]
+
+# Khusus Cathlab: departemen sendiri, penandatangan ketiga berbeda, dan hari Minggu ditandai libur (merah transparan).
+CATH = "Cathlab Azurion"   # nama ruang sekaligus nama alat
+CATH_SIGNERS = [("Disiapkan Oleh", "Herdani Rahman, S.Si", "Fisikawan Medis"),
+                ("Mengetahui", "Joko Harjanto S.Tr.Rad", "Koordinator Radiologi"),
+                ("Mengetahui", "Guido Soaloon Tamba", "Koordinator Departemen Cathlab")]
+
+
+def dept_name(nama):
+    return "Departemen Cathlab" if nama == CATH else "Departemen Radiologi"
+
+
+def signers_for(nama):
+    return CATH_SIGNERS if nama == CATH else SIGNERS
+
+
+def sunday_days(y, m):
+    return [d for d in range(1, calendar.monthrange(y, m)[1] + 1) if dt.date(y, m, d).weekday() == 6]
+
 
 # Nama lengkap staff untuk pesan "Sudah diisi oleh ...". Inisial yang belum ada di sini ditampilkan apa adanya.
 # Contoh:  STAFF_NAMES = {"AG": "Nama Lengkap", "HR": "Nama Lengkap"}
@@ -1321,6 +1345,10 @@ class Sheet:
         self.line(cx - 3.4, cy + 0.2, cx - 1.1, cy + 2.9, color, lw)
         self.line(cx - 1.1, cy + 2.9, cx + 3.6, cy - 3.0, color, lw)
 
+    def tint(self, x, y, w, h, color, alpha):
+        """Blok warna transparan (mis. merah untuk hari Minggu / libur)."""
+        self.ops.append(("tint", x, y, w, h, color, alpha))
+
 
 def _logo_into(sh, x, y, box_w, box_h, path=LOGO_FILE, align="left"):
     """Tempel logo (rasio asli dijaga) di dalam kotak box_w x box_h."""
@@ -1385,7 +1413,7 @@ def build_th_form(ruang, y, m, data):
     # ---- kepala form: logo kiri, judul tengah ----
     _logo_into(sh, MX, 8, 190, 62)
     sh.text(W / 2, 36, "Form Digital Monitoring Suhu dan Kelembapan", 19, True, BLACK, "middle")
-    sh.text(W / 2, 60, "Departemen Radiologi Tahun {}".format(y), 19, True, BLACK, "middle")
+    sh.text(W / 2, 60, "{} Tahun {}".format(dept_name(ruang), y), 19, True, BLACK, "middle")
     sh.text(MX, 92, "RUANG : {}".format(ruang), 11.5, True)
     sh.text(MX, 110, "BULAN : {} {}".format(BLN[m - 1].upper(), y), 10.5, True)
 
@@ -1461,6 +1489,11 @@ def build_th_form(ruang, y, m, data):
                 p = e["petugas"]
                 sh.ctext(x, yn, SB, HN, p, 5.6 if len(p) <= 2 else 4.2, True)
     ye = yn + HN
+    if ruang == CATH:   # hari Minggu = libur: blok merah transparan di kedua tabel
+        for d in sunday_days(y, m):
+            xx = XD + (d - 1) * DW
+            sh.tint(xx, y1, DW, yb - y1, RED, 0.18)
+            sh.tint(xx, y2, DW, ye - y2, RED, 0.18)
     sh.rect(MX, ye, XE - MX, 12.0, NAVY, None, 0)
     yend = ye + 12.0
 
@@ -1496,6 +1529,7 @@ def item_label(key):
 
 
 def build_qc_form(dev, y, m, data):
+    SIGNERS = signers_for(dev["nama"])   # lokal: tanda tangan Cathlab berbeda dari modalitas lain
     X0, NOW, KEGW, PARW, DAYW = 14.0, 28.0, 172.0, 218.0, 15.5
     XK = X0 + NOW                  # awal kolom KEGIATAN
     XP = XK + KEGW                 # awal kolom PARAMETER
@@ -1508,7 +1542,7 @@ def build_qc_form(dev, y, m, data):
     # ---- kepala form ----
     _logo_into(sh, X0, 8, 190, 62)
     sh.text(W / 2, 36, "Form Digital Daily Quality Control", 18, True, BLACK, "middle")
-    sh.text(W / 2, 59, "Departemen Radiologi Tahun {}".format(y), 18, True, BLACK, "middle")
+    sh.text(W / 2, 59, "{} Tahun {}".format(dept_name(dev["nama"]), y), 18, True, BLACK, "middle")
     sh.text(X0, 90, "Modalitas : {}".format(dev["info"][0][1]), 10.5, True)
     sh.text(X0, 106, "BULAN : {} {}".format(BLN[m - 1].upper(), y), 10.5, True)
 
@@ -1560,6 +1594,9 @@ def build_qc_form(dev, y, m, data):
         if e and e["petugas"]:
             p = e["petugas"]
             sh.ctext(x, yy, DAYW, NH, p, 7.4 if len(p) <= 2 else 5.2, True)
+    if dev["nama"] == CATH:   # hari Minggu = libur: blok merah transparan dari header sampai baris nama
+        for d in sunday_days(y, m):
+            sh.tint(XD + (d - 1) * DAYW, yh, DAYW, (yy + NH) - yh, RED, 0.18)
     yy += NH + 14
 
     # ---- catatan harian (bila ada) ----
@@ -1628,7 +1665,7 @@ def build_qr_sheets(base):
             x, y = (i % 2) * CW, (i // 2) * CH
             sh.rect(x + 3, y + 3, CW - 6, CH - 6, None, "#9e9e9e", 0.6)
             _logo_into(sh, x + CW / 2 - 60, y + 8, 120, 38, LOGO_FILE, "center")
-            sh.text(x + CW / 2, y + 56, "DEPARTEMEN RADIOLOGI", 8, True, "#555555", "middle")
+            sh.text(x + CW / 2, y + 56, dept_name(rn).upper(), 8, True, "#555555", "middle")
             nm = _wrap(rn, 19, CW - 24, True)
             if len(nm) == 1:
                 sh.text(x + CW / 2, y + 79, nm[0], 19 if _tw(nm[0], 19, True) <= CW - 24 else 14, True, BLACK, "middle")
@@ -1700,6 +1737,9 @@ def sheet_to_svg(sh, width_px=1400):
         elif k == "image":
             _, x, y, w, h, b64 = op
             p.append("<image x='{:.2f}' y='{:.2f}' width='{:.2f}' height='{:.2f}' preserveAspectRatio='xMidYMid meet' href='data:image/png;base64,{}'/>".format(x, y, w, h, b64))
+        elif k == "tint":
+            _, x, y, w, h, color, alpha = op
+            p.append("<rect x='{:.2f}' y='{:.2f}' width='{:.2f}' height='{:.2f}' fill='{}' fill-opacity='{}' stroke='none'/>".format(x, y, w, h, color, alpha))
         else:
             _, x, y, s, size, bold, color, anchor, rot = op
             tf = " transform='rotate(-{} {:.2f} {:.2f})'".format(rot, x, y) if rot else ""
@@ -1792,6 +1832,13 @@ def sheets_to_pdf(sheets, title="Formulir Radiologi - " + HOSPITAL, portrait=Non
                     c.drawImage(img, tx(x), ty(y + h), w * s, h * s, mask="auto", preserveAspectRatio=True)
                 except Exception:
                     pass
+            elif k == "tint":
+                _, x, y, w, h, color, alpha = op
+                c.saveState()
+                c.setFillColor(HexColor(color))
+                c.setFillAlpha(alpha)
+                c.rect(tx(x), ty(y + h), w * s, h * s, stroke=0, fill=1)
+                c.restoreState()
             else:
                 _, x, y, txt, size, bold, color, anchor, rot = op
                 c.saveState()
@@ -2506,6 +2553,14 @@ def _save_qc_cb(pk, alat, tgl, petugas, pairs):
     ss[pk + "_msg"] = ("success", "Checklist tersimpan: {} - {} ({} kegiatan dicentang).".format(alat, tgl.strftime("%d/%m/%Y"), len(hasil)))
 
 
+def _save_qc_partial_cb(pk, alat, tgl, petugas, pairs):
+    """Simpan sementara (khusus Cathlab, sebelum seksi 'Mematikan Pesawat'): hasilnya ditampilkan sebagai toast karena tombolnya ada di bawah halaman."""
+    _save_qc_cb(pk, alat, tgl, petugas, pairs)
+    msg = st.session_state.pop(pk + "_msg", None)
+    if msg:
+        st.toast(("Disimpan sementara. " if msg[0] == "success" else "") + msg[1], icon="💾" if msg[0] == "success" else "⚠️")
+
+
 def qc_checklist_ui(dev, tgl, petugas, p):
     """Daftar centang QC 1 alat 1 hari (dipakai halaman QR dan halaman manual).
 
@@ -2537,6 +2592,10 @@ def qc_checklist_ui(dev, tgl, petugas, p):
     b2.button("Kosongkan", on_click=_set_all, args=(keys, False), key=pk + "_none")
 
     for sec in dev_sections(dev):          # tampil per seksi, sama seperti urutan di form
+        if dev["nama"] == CATH and sec["title"].strip() == "Mematikan Pesawat":
+            # khusus Cathlab: simpan progres dulu sebelum pesawat dimatikan
+            st.button("💾 Simpan sementara", key=pk + "_tmp", on_click=_save_qc_partial_cb, args=(pk, alat, tgl, petugas, pairs))
+            st.caption("Simpan progres sebelum mematikan pesawat. Centang yang tersimpan tetap ada saat dibuka lagi, dan tombol 'Simpan checklist QC' di bawah tetap dipakai untuk menyelesaikan.")
         sec_keys = ["{}_i{}".format(pk, kidx[it["key"]]) for it in sec["items"]]
         if sec["title"]:
             sd = sum(1 for k in sec_keys if st.session_state.get(k))
