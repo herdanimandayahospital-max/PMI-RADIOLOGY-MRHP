@@ -503,6 +503,11 @@ def signers_for(nama):
     return CATH_SIGNERS if nama == CATH else SIGNERS
 
 
+def shifts_for(ruang):
+    """Shift yang dipakai per ruang. Cathlab tutup malam, jadi hanya Pagi & Siang."""
+    return "PS" if ruang == CATH else "PSM"
+
+
 def sunday_days(y, m):
     return [d for d in range(1, calendar.monthrange(y, m)[1] + 1) if dt.date(y, m, d).weekday() == 6]
 
@@ -1152,7 +1157,7 @@ def analyze(ruang, y, m):
     high, low, hum_bad = [], [], []
     due = filled = filled_due = ok = hum_ok = 0
     for d in range(1, n + 1):
-        for s in "PSM":
+        for s in shifts_for(ruang):
             is_due = slot_due(dt.date(y, m, d), s)
             e = data.get((d, s))
             if e is None:
@@ -1176,7 +1181,7 @@ def analyze(ruang, y, m):
                 low.append((d, s, e["suhu"]))
             if hs != "ok":
                 hum_bad.append((d, s, e["hum"], hs))
-    full_empty = [d for d, v in empty_by_day.items() if len(v) == 3]
+    full_empty = [d for d, v in empty_by_day.items() if len(v) == len(shifts_for(ruang))]
     return dict(std=std, n=n, slots=slots, empty_by_day=empty_by_day, high=high, low=low, hum_bad=hum_bad, due=due, filled=filled,
                 filled_due=filled_due, ok=ok, hum_ok=hum_ok, pct_fill=(filled_due / due * 100 if due else 0.0), pct_ok=(ok / filled * 100 if filled else 0.0),
                 pct_hum=(hum_ok / filled * 100 if filled else 0.0), full_empty=sorted(full_empty), n_empty=sum(len(v) for v in empty_by_day.values()))
@@ -1402,8 +1407,10 @@ def build_th_form(ruang, y, m, data):
     tlo, thi, hlo, hhi = std["t_lo"], std["t_hi"], std["h_lo"], std["h_hi"]
     W = 1100.0
     MX, LBL = 22.0, 36.0
-    SB = (W - 2 * MX - LBL) / 93.0             # lebar 1 kolom shift (P / S / M)
-    DW = SB * 3                                # lebar 1 tanggal
+    SH = shifts_for(ruang)                     # Cathlab: hanya P & S (malam tutup)
+    NS = len(SH)
+    SB = (W - 2 * MX - LBL) / (31.0 * NS)      # lebar 1 kolom shift
+    DW = SB * NS                               # lebar 1 tanggal
     XD = MX + LBL                              # awal kolom tanggal 1
     XE = XD + 31 * DW                          # akhir kolom tanggal 31
     RH = 17.0                                  # tinggi baris angka
@@ -1434,7 +1441,7 @@ def build_th_form(ruang, y, m, data):
             fill = C_DAY if d % 2 == 0 else WHITE
             sh.rect(x, yt, DW, HT, fill, BLACK, 0.5)
             sh.ctext(x, yt, DW, HT, str(d), 7.5, True)
-            for k, ch in enumerate("PSM"):
+            for k, ch in enumerate(SH):
                 sh.rect(x + k * SB, yd, SB, HD, fill, BLACK, 0.4)
                 sh.ctext(x + k * SB, yd, SB, HD, ch, 6.2, True)
         return yd + HD
@@ -1449,14 +1456,16 @@ def build_th_form(ruang, y, m, data):
             for d in range(1, 32):
                 x = XD + (d - 1) * DW
                 fill = C_DAY if d % 2 == 0 else WHITE
-                for k in range(3):
+                for k in range(NS):
                     sh.rect(x + k * SB, yy, SB, RH, fill, BLACK, 0.4)
 
     def dots(y0, values, key, lo, hi):
         top, step = values[0], values[0] - values[1]
         for (d, s), e in data.items():
+            if s not in SH:
+                continue
             v = e[key]
-            k = "PSM".index(s)
+            k = SH.index(s)
             cx = XD + (d - 1) * DW + (k + 0.5) * SB
             cy = y0 + (top - v) / step * RH + RH / 2
             cy = min(max(cy, y0 + 3.5), y0 + len(values) * RH - 3.5)
@@ -1481,7 +1490,7 @@ def build_th_form(ruang, y, m, data):
     sh.rect(MX, yn, LBL, HN, C_NAME, BLACK, 0.5)
     sh.ctext(MX, yn, LBL, HN, "NAMA", 7.5, True)
     for d in range(1, 32):
-        for k, s in enumerate("PSM"):
+        for k, s in enumerate(SH):
             x = XD + (d - 1) * DW + k * SB
             sh.rect(x, yn, SB, HN, C_NAME, BLACK, 0.4)
             e = data.get((d, s))
@@ -2281,7 +2290,7 @@ def dash_th():
 
     head = "<tr><th></th>" + "".join("<th>{}</th>".format(d) for d in range(1, an["n"] + 1)) + "</tr>"
     body = ""
-    for s in "PSM":
+    for s in shifts_for(ruang):
         body += "<tr><td class='l'>Shift {}</td>".format(SHIFT_NAME[s])
         for d in range(1, an["n"] + 1):
             c = an["slots"][(d, s)]
@@ -2639,16 +2648,19 @@ def page_ruang():
     n = now()
     tgl = n.date()
     data = month_data(ruang, tgl.year, tgl.month)
-    badges = " &nbsp; ".join("{} {} ({:02d}.00)".format("✅" if (tgl.day, s) in data else "⬜", SHIFT_NAME[s], SHIFT_HOUR[s]) for s in "PSM")
+    badges = " &nbsp; ".join("{} {} ({:02d}.00)".format("✅" if (tgl.day, s) in data else "⬜", SHIFT_NAME[s], SHIFT_HOUR[s]) for s in shifts_for(ruang))
     st.markdown("<div class='box'><span style='font-size:12px;color:#667'>Ruangan</span><br><span style='font-size:26px;font-weight:700;color:#073763'>{}</span><br>"
                 "<span style='font-size:12px;color:#556'>{}, {} {} {} &middot; {} WIB</span><br><span style='font-size:12px'>Sudah diisi hari ini: {}</span>{}</div>".format(
                     escape(ruang), HARI[tgl.weekday()], tgl.day, BLN[tgl.month - 1], tgl.year, n.strftime("%H:%M"), badges,
                     "" if is_author() else "<br><span style='font-size:11px;color:#667'>&#128274; Terkunci ke ruangan ini. Untuk ruangan lain, scan QR code ruangan tersebut.</span>"), unsafe_allow_html=True)
     petugas = st.selectbox("Nama staff (inisial) *", staff_for(ruang), key="qr_petugas_" + ruang)
     st.markdown("### 1. Suhu & Kelembapan")
+    shs = list(shifts_for(ruang))
     sk = shift_now()
-    shift_key = st.radio("Jam pemantauan", list(SHIFT_LABEL.keys()), index=list("PSM").index(sk), format_func=lambda k: SHIFT_LABEL[k],
-                         horizontal=True, key="qr_shift_" + sk)
+    if sk not in shs:   # Cathlab tutup malam -> default ke shift terakhir yang ada
+        sk = shs[-1]
+    shift_key = st.radio("Jam pemantauan", shs, index=shs.index(sk), format_func=lambda k: SHIFT_LABEL[k],
+                         horizontal=True, key="qr_shift_{}_{}".format(zlib.crc32(ruang.encode("utf-8")), sk))
     st.markdown("<div class='fab'>{} {} <small>{}</small></div>".format("🔓" if is_author() else "🔒", escape(ruang), SHIFT_NAME[shift_key]), unsafe_allow_html=True)
     th_entry_form(ruang, tgl, shift_key, petugas, "qr")
     st.markdown("### 2. Daily Quality Control Peralatan")
@@ -2672,7 +2684,8 @@ def backdate_th():
         ruang = st.selectbox("Ruangan *", room_names(), key="in_ruang")
         c1, c2 = st.columns(2)
         tgl = c1.date_input("Tanggal backdate *", value=YESTERDAY(), max_value=YESTERDAY(), key="in_tgl")
-        shift_key = c2.radio("Jam pemantauan *", list(SHIFT_LABEL.keys()), format_func=lambda k: SHIFT_LABEL[k], horizontal=True, key="in_shift")
+        shift_key = c2.radio("Jam pemantauan *", list(shifts_for(ruang)), format_func=lambda k: SHIFT_LABEL[k], horizontal=True,
+                             key="in_shift_" + ("c" if ruang == CATH else "n"))
         petugas = st.selectbox("Nama staff (inisial) *", staff_for(ruang), key="in_petugas")
         th_entry_form(ruang, tgl, shift_key, petugas, "in")
     with right:
@@ -2745,6 +2758,15 @@ BULK_COLS = ["Tanggal", "Hari"] + [c for _k, n in BULK_SH for c in (n + " °C", 
 BULK_DEF_TEMUAN = "Di luar batas standar (data backdate, diisi author)"
 
 
+def bulk_sh(ruang):
+    """Shift yang tampil di tabel isian massal (Cathlab tanpa Malam)."""
+    return [x for x in BULK_SH if x[0] in shifts_for(ruang)]
+
+
+def bulk_cols(ruang):
+    return ["Tanggal", "Hari"] + [c for _k, n in bulk_sh(ruang) for c in (n + " °C", n + " %")] + ["Temuan"]
+
+
 def _ym_pick(prefix):
     """Pilih tahun + bulan. Mengembalikan (y, m)."""
     t = TODAY()
@@ -2767,13 +2789,13 @@ def th_bulk_frame(ruang, y, m):
     rows = []
     for d in _days_upto_yesterday(y, m):
         r = {"Tanggal": d.isoformat(), "Hari": HARI[d.weekday()]}
-        for k, nm in BULK_SH:
+        for k, nm in bulk_sh(ruang):
             e = data.get((d.day, k))
             r[nm + " °C"] = e["suhu"] if e else None
             r[nm + " %"] = e["hum"] if e else None
         r["Temuan"] = ""
         rows.append(r)
-    return pd.DataFrame(rows, columns=BULK_COLS)
+    return pd.DataFrame(rows, columns=bulk_cols(ruang))
 
 
 def th_bulk_plan(orig, new, ruang, std, petugas):
@@ -2781,7 +2803,7 @@ def th_bulk_plan(orig, new, ruang, std, petugas):
     rows, errs, abn, n_new, n_chg = [], [], [], 0, 0
     for i in new.index:
         tgl = str(new.at[i, "Tanggal"])
-        for k, nm in BULK_SH:
+        for k, nm in bulk_sh(ruang):
             sn, hn = new.at[i, nm + " °C"], new.at[i, nm + " %"]
             so, ho = orig.at[i, nm + " °C"], orig.at[i, nm + " %"]
             if pd.isna(sn) and pd.isna(hn):
@@ -2821,7 +2843,7 @@ def bulk_th():
     with right:
         st.markdown("**Nama staff (inisial) per jam**")
         cp = st.columns(3)
-        petugas = {k: cp[j].selectbox(nm, staff, index=None, placeholder="Pilih petugas", key="bk_p_" + k) for j, (k, nm) in enumerate(BULK_SH)}
+        petugas = {k: cp[j].selectbox(nm, staff, index=None, placeholder="Pilih petugas", key="bk_p_" + k) for j, (k, nm) in enumerate(bulk_sh(ruang))}
     orig = th_bulk_frame(ruang, y, m)
     if orig.empty:
         st.info("Bulan ini belum ada tanggal yang bisa diisi (hanya sampai kemarin).")
@@ -2830,7 +2852,7 @@ def bulk_th():
     colcfg = {"Tanggal": st.column_config.TextColumn(disabled=True, width="small"),
               "Hari": st.column_config.TextColumn(disabled=True, width="small"),
               "Temuan": st.column_config.TextColumn(help="Opsional. Dipakai bila ada nilai di luar batas; kosong = teks standar backdate.")}
-    for _k, nm in BULK_SH:
+    for _k, nm in bulk_sh(ruang):
         colcfg[nm + " °C"] = st.column_config.NumberColumn(min_value=0.0, max_value=60.0, step=0.1, format="%.1f", help="Normal {:g}-{:g} °C".format(std["t_lo"], std["t_hi"]))
         colcfg[nm + " %"] = st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=1.0, format="%.0f", help="Standar {:g}-{:g} %".format(std["h_lo"], std["h_hi"]))
     st.caption("Normal: suhu {:g}-{:g} °C, kelembapan {:g}-{:g} %. Tabel memuat {} tanggal.".format(std["t_lo"], std["t_hi"], std["h_lo"], std["h_hi"], len(orig)))
@@ -2878,7 +2900,7 @@ def mc_plan_th(table, dates, shifts, have, timpa):
     for _i, r in table.iterrows():
         ruang, std = r["Ruangan"], room_std(r["Ruangan"])
         for k, nm in BULK_SH:
-            if k not in shifts:
+            if k not in shifts or k not in shifts_for(ruang):   # Cathlab tidak punya shift Malam
                 continue
             sn, hn = r[nm + " °C"], r[nm + " %"]
             if pd.isna(sn) and pd.isna(hn):
@@ -2957,10 +2979,11 @@ def mass_check():
         for rn in sel:
             r = {"Ruangan": rn}
             for k, nm in BULK_SH:
-                r["Staff " + nm] = pet.get(k)
+                r["Staff " + nm] = pet.get(k) if k in shifts_for(rn) else None
             for k, nm in BULK_SH:
-                r[nm + " °C"] = ds if k in shifts else None
-                r[nm + " %"] = dh if k in shifts else None
+                ok_s = k in shifts and k in shifts_for(rn)   # Cathlab: Malam dikosongkan
+                r[nm + " °C"] = ds if ok_s else None
+                r[nm + " %"] = dh if ok_s else None
             r["Temuan"] = ""
             rows0.append(r)
         tbl0 = pd.DataFrame(rows0, columns=["Ruangan"] + ["Staff " + n for _k, n in BULK_SH] + BULK_COLS[2:])
